@@ -1,0 +1,269 @@
+###############################################################################
+# Сетевые политики для разграничения трафика между сервисами PropDevelopment
+#
+# Сервисы (поды с метками):
+#   1. front-end-app         (role=front-end)
+#   2. back-end-api-app      (role=back-end-api)
+#   3. admin-front-end-app   (role=admin-front-end)
+#   4. admin-back-end-api-app (role=admin-back-end-api)
+#
+# Правила:
+#   - front-end ↔ back-end-api             (разрешено)
+#   - admin-front-end ↔ admin-back-end-api (разрешено)
+#   - Любой другой трафик между подами     (запрещено)
+#
+# Создание подов (выполнить перед применением политик):
+#   kubectl run front-end-app --image=nginx --labels role=front-end --expose --port 80
+#   kubectl run back-end-api-app --image=nginx --labels role=back-end-api --expose --port 80
+#   kubectl run admin-front-end-app --image=nginx --labels role=admin-front-end --expose --port 80
+#   kubectl run admin-back-end-api-app --image=nginx --labels role=admin-back-end-api --expose --port 80
+#
+# Применение:
+#   kubectl apply -f network-policies.yaml
+#
+# Проверка (из пода с соответствующей меткой):
+#   kubectl exec front-end-app -- wget -qO- --timeout=2 http://back-end-api-app        # → OK
+#   kubectl exec front-end-app -- wget -qO- --timeout=2 http://admin-back-end-api-app   # → timeout
+#   kubectl exec admin-front-end-app -- wget -qO- --timeout=2 http://admin-back-end-api-app # → OK
+#   kubectl exec admin-front-end-app -- wget -qO- --timeout=2 http://back-end-api-app       # → timeout
+###############################################################################
+
+###############################################################################
+# 1. Default Deny — запрет всего трафика по умолчанию
+#
+# Базовая политика: запрещает весь входящий и исходящий трафик для всех подов
+# в namespace. После этого разрешаем только явно указанные пары.
+###############################################################################
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+
+---
+###############################################################################
+# 2. Разрешение DNS для всех подов
+#
+# Без доступа к DNS поды не смогут резолвить имена сервисов.
+# Разрешаем исходящий трафик на порт 53 (UDP/TCP) к kube-dns.
+###############################################################################
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+---
+###############################################################################
+# 3. front-end → back-end-api (исходящий трафик от front-end к back-end-api)
+#
+# Разрешает front-end отправлять запросы к back-end-api на порт 80.
+###############################################################################
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: front-end-egress-to-back-end-api
+spec:
+  podSelector:
+    matchLabels:
+      role: front-end
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              role: back-end-api
+      ports:
+        - protocol: TCP
+          port: 80
+
+---
+###############################################################################
+# 4. back-end-api ← front-end (входящий трафик в back-end-api от front-end)
+#
+# Разрешает back-end-api принимать входящие запросы от front-end на порт 80.
+###############################################################################
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: back-end-api-ingress-from-front-end
+spec:
+  podSelector:
+    matchLabels:
+      role: back-end-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              role: front-end
+      ports:
+        - protocol: TCP
+          port: 80
+
+---
+###############################################################################
+# 5. back-end-api → front-end (исходящий трафик от back-end-api к front-end)
+#
+# Разрешает back-end-api отправлять ответы/запросы к front-end на порт 80.
+# Обеспечивает двусторонний трафик между парой.
+###############################################################################
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: back-end-api-egress-to-front-end
+spec:
+  podSelector:
+    matchLabels:
+      role: back-end-api
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              role: front-end
+      ports:
+        - protocol: TCP
+          port: 80
+
+---
+###############################################################################
+# 6. front-end ← back-end-api (входящий трафик в front-end от back-end-api)
+#
+# Разрешает front-end принимать входящие запросы от back-end-api на порт 80.
+###############################################################################
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: front-end-ingress-from-back-end-api
+spec:
+  podSelector:
+    matchLabels:
+      role: front-end
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              role: back-end-api
+      ports:
+        - protocol: TCP
+          port: 80
+
+---
+###############################################################################
+# 7. admin-front-end → admin-back-end-api (исходящий трафик)
+#
+# Разрешает admin-front-end отправлять запросы к admin-back-end-api.
+###############################################################################
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: admin-front-end-egress-to-admin-back-end-api
+spec:
+  podSelector:
+    matchLabels:
+      role: admin-front-end
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              role: admin-back-end-api
+      ports:
+        - protocol: TCP
+          port: 80
+
+---
+###############################################################################
+# 8. admin-back-end-api ← admin-front-end (входящий трафик)
+#
+# Разрешает admin-back-end-api принимать запросы от admin-front-end.
+###############################################################################
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: admin-back-end-api-ingress-from-admin-front-end
+spec:
+  podSelector:
+    matchLabels:
+      role: admin-back-end-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              role: admin-front-end
+      ports:
+        - protocol: TCP
+          port: 80
+
+---
+###############################################################################
+# 9. admin-back-end-api → admin-front-end (исходящий трафик)
+#
+# Разрешает admin-back-end-api отправлять ответы/запросы к admin-front-end.
+# Обеспечивает двусторонний трафик между admin-парой.
+###############################################################################
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: admin-back-end-api-egress-to-admin-front-end
+spec:
+  podSelector:
+    matchLabels:
+      role: admin-back-end-api
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              role: admin-front-end
+      ports:
+        - protocol: TCP
+          port: 80
+
+---
+###############################################################################
+# 10. admin-front-end ← admin-back-end-api (входящий трафик)
+#
+# Разрешает admin-front-end принимать запросы от admin-back-end-api.
+###############################################################################
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: admin-front-end-ingress-from-admin-back-end-api
+spec:
+  podSelector:
+    matchLabels:
+      role: admin-front-end
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              role: admin-back-end-api
+      ports:
+        - protocol: TCP
+          port: 80
